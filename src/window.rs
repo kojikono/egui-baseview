@@ -408,6 +408,20 @@ where
     }
 
     fn on_event(&mut self, _window: &mut Window, event: Event) -> EventStatus {
+        // Keyboard events are reported as `Captured` only when some egui widget actually
+        // wants keyboard input (e.g. a focused `TextEdit`). Host-embedded plugin windows
+        // (CLAP/AUv2) re-acquire native first-responder/focus status on every mouse press
+        // so that focused text fields keep receiving keystrokes across host focus changes
+        // (see e.g. https://github.com/kojikono/baseview, branch oboro-reverb-issue-30).
+        // Once this view is first responder, the host never sees a raw key event unless we
+        // report `Ignored` for it — so unconditionally capturing every keystroke here, as
+        // before, silently breaks any host feature that relies on keyboard input reaching
+        // the host while this plugin's window merely has focus (e.g. a DAW's "use computer
+        // keyboard as a MIDI keyboard" feature, or the host's own keyboard shortcuts) even
+        // though nothing in this plugin's UI is editing text. Checking
+        // `wants_keyboard_input()` before capturing keeps existing focused-widget behavior
+        // identical while letting truly-unclaimed keystrokes fall through to the host.
+        let wants_keyboard = self.egui_ctx.wants_keyboard_input();
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {
@@ -602,7 +616,13 @@ where
             },
         }
 
-        EventStatus::Captured
+        // Mouse/window events are always `Captured` (unchanged) — only keyboard events are
+        // let through to the host, and only when no widget is currently consuming keyboard
+        // input (see the comment on `wants_keyboard` above).
+        match (&event, wants_keyboard) {
+            (baseview::Event::Keyboard(_), false) => EventStatus::Ignored,
+            _ => EventStatus::Captured,
+        }
     }
 }
 
