@@ -11,6 +11,20 @@ use raw_window_handle::HasRawWindowHandle;
 
 use crate::{renderer::Renderer, GraphicsConfig};
 
+/// Stable string for the egui memory slot listing keys the app force-captures.
+///
+/// The app writes a `Vec<egui::Key>` here every frame via
+/// `ctx.data_mut(|d| d.insert_temp(force_capture_keys_id(), keys))`; those keys are
+/// captured (never forwarded to the host) even when no widget has keyboard focus.
+pub const FORCE_CAPTURE_KEYS_ID: &str = "egui_baseview:force_capture_keys";
+
+/// `egui::Id` for [`FORCE_CAPTURE_KEYS_ID`]. Both this crate and the app must derive the
+/// id from the same string, so callers without a dep on this crate can use
+/// `egui::Id::new("egui_baseview:force_capture_keys")` directly.
+pub fn force_capture_keys_id() -> egui::Id {
+    egui::Id::new(FORCE_CAPTURE_KEYS_ID)
+}
+
 pub struct Queue<'a> {
     bg_color: &'a mut Rgba,
     close_requested: &'a mut bool,
@@ -620,7 +634,24 @@ where
         // let through to the host, and only when no widget is currently consuming keyboard
         // input (see the comment on `wants_keyboard` above).
         match (&event, wants_keyboard) {
-            (baseview::Event::Keyboard(_), false) => EventStatus::Ignored,
+            (baseview::Event::Keyboard(kev), false) => {
+                // An app may handle some keys itself without a focused widget (so
+                // `wants_keyboard_input()` is false), e.g. Up/Down list navigation. Such
+                // keys must not also reach the host. The app declares them per frame in
+                // egui memory under `FORCE_CAPTURE_KEYS_ID`; any key not listed keeps
+                // falling through to the host (Musical Typing, host shortcuts).
+                let forced = crate::translate::translate_virtual_key(&kev.key).is_some_and(|key| {
+                    self.egui_ctx.data(|d| {
+                        d.get_temp::<Vec<egui::Key>>(force_capture_keys_id())
+                            .is_some_and(|keys| keys.contains(&key))
+                    })
+                });
+                if forced {
+                    EventStatus::Captured
+                } else {
+                    EventStatus::Ignored
+                }
+            }
             _ => EventStatus::Captured,
         }
     }
